@@ -1,0 +1,886 @@
+
+<!DOCTYPE html>
+<html>
+	<head>
+		<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+		<title>cmd: Go Coverage Report</title>
+		<style>
+			body {
+				background: black;
+				color: rgb(80, 80, 80);
+			}
+			body, pre, #legend span {
+				font-family: Menlo, monospace;
+				font-weight: bold;
+			}
+			#topbar {
+				background: black;
+				position: fixed;
+				top: 0; left: 0; right: 0;
+				height: 42px;
+				border-bottom: 1px solid rgb(80, 80, 80);
+			}
+			#content {
+				margin-top: 50px;
+			}
+			#nav, #legend {
+				float: left;
+				margin-left: 10px;
+			}
+			#legend {
+				margin-top: 12px;
+			}
+			#nav {
+				margin-top: 10px;
+			}
+			#legend span {
+				margin: 0 5px;
+			}
+			.cov0 { color: rgb(192, 0, 0) }
+.cov1 { color: rgb(128, 128, 128) }
+.cov2 { color: rgb(116, 140, 131) }
+.cov3 { color: rgb(104, 152, 134) }
+.cov4 { color: rgb(92, 164, 137) }
+.cov5 { color: rgb(80, 176, 140) }
+.cov6 { color: rgb(68, 188, 143) }
+.cov7 { color: rgb(56, 200, 146) }
+.cov8 { color: rgb(44, 212, 149) }
+.cov9 { color: rgb(32, 224, 152) }
+.cov10 { color: rgb(20, 236, 155) }
+
+		</style>
+	</head>
+	<body>
+		<div id="topbar">
+			<div id="nav">
+				<select id="files">
+				
+				<option value="file0">plugin/cmd/main.go (93.5%)</option>
+				
+				</select>
+			</div>
+			<div id="legend">
+				<span>not tracked</span>
+			
+				<span class="cov0">not covered</span>
+				<span class="cov8">covered</span>
+			
+			</div>
+		</div>
+		<div id="content">
+		
+		<pre class="file" id="file0" style="display: none">package main
+
+import (
+        "context"
+        "fmt"
+        "io"
+        "os"
+        "slices"
+        "strconv"
+        "strings"
+        "time"
+
+        "encoding/json"
+        "net/http"
+
+        "k8s.io/client-go/kubernetes"
+        "k8s.io/client-go/rest"
+
+        argocd "github.com/argoproj-labs/argocd-ephemeral-access/api/argoproj/v1alpha1"
+        api "github.com/argoproj-labs/argocd-ephemeral-access/api/ephemeral-access/v1alpha1"
+        "github.com/hashicorp/go-hclog"
+
+        "github.com/argoproj-labs/argocd-ephemeral-access/pkg/log"
+        "github.com/argoproj-labs/argocd-ephemeral-access/pkg/plugin"
+        goPlugin "github.com/hashicorp/go-plugin"
+        batchv1 "k8s.io/api/batch/v1"
+        v1 "k8s.io/api/core/v1"
+        metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+type ServiceNowPlugin struct {
+        Logger hclog.Logger
+}
+
+type CmdbServiceNow struct {
+        InstallStatus string `json:"install_status"`
+        Name          string `json:"name"`
+        SysId         string `json:"sys_id"`
+}
+
+type CmdbResultsServiceNowType struct {
+        Result []*CmdbServiceNow `json:"result"`
+}
+
+type ChangeServiceNow struct {
+        Type             string `json:"type"`
+        Number           string `json:"number"`
+        EndDate          string `json:"end_date"`
+        ShortDescription string `json:"short_description"`
+        StartDate        string `json:"start_date"`
+        SysId            string `json:"sys_id"`
+}
+
+type Change struct {
+        Type             string
+        Number           string
+        EndDate          time.Time
+        ShortDescription string
+        StartDate        time.Time
+        SysId            string
+}
+
+type ChangeResultsServicenow struct {
+        Result []*ChangeServiceNow `json:"result"`
+}
+
+const SysparmLimit = 5
+const ExclusionsConfigMapName = "controller-cm"
+
+var unittest = false
+
+var serviceNowUrl string
+var serviceNowUsername string
+var serviceNowPassword string
+var ciLabel string
+var exclusionRoles []string
+var timezone string
+var timeWindowChangesDays int
+var k8sconfig *rest.Config
+var k8sclientset kubernetes.Interface
+
+var ephemeralAccessPluginNamespace string
+
+func (p *ServiceNowPlugin) getEnvVarWithoutDefault(envVarName string, errorTextToReturn string) (string, string) <span class="cov8" title="1">{
+        errorText := ""
+
+        returnValue := os.Getenv(envVarName)
+        if returnValue == "" </span><span class="cov8" title="1">{
+                p.Logger.Error(errorTextToReturn)
+                errorText = errorTextToReturn
+        }</span>
+        <span class="cov8" title="1">return returnValue, errorText</span>
+}
+
+func (p *ServiceNowPlugin) getEnvVarWithDefault(envVarName string, envVarDefault string) string <span class="cov8" title="1">{
+        returnValue := os.Getenv(envVarName)
+        if returnValue == "" </span><span class="cov8" title="1">{
+                p.Logger.Debug(fmt.Sprintf("Environment variable %s is empty, assuming %s", envVarName, envVarDefault))
+                returnValue = envVarDefault
+        }</span>
+        <span class="cov8" title="1">return returnValue</span>
+}
+
+func (p *ServiceNowPlugin) getLocalTime(t time.Time) string <span class="cov8" title="1">{
+        loc, _ := time.LoadLocation(timezone)
+
+        return fmt.Sprintf("%04d-%02d-%02d %02d:%02d:%02d",
+                t.In(loc).Year(),
+                t.In(loc).Month(),
+                t.In(loc).Day(),
+                t.In(loc).Hour(),
+                t.In(loc).Minute(),
+                t.In(loc).Second())
+}</span>
+
+func (p *ServiceNowPlugin) convertTime(timestring string) (time.Time, string) <span class="cov8" title="1">{
+
+        goTimeString := strings.ReplaceAll(timestring, " ", "T") + "Z"
+        var goTime time.Time
+
+        err := goTime.UnmarshalText([]byte(goTimeString))
+        errorText := ""
+        if err != nil </span><span class="cov8" title="1">{
+                errorText = "Error in converting " + timestring + " to go Time: " + err.Error()
+                p.Logger.Error(errorText)
+        }</span>
+
+        <span class="cov8" title="1">return goTime, errorText</span>
+}
+
+func (p *ServiceNowPlugin) convertToInt(context string, s string, def int) int <span class="cov8" title="1">{
+        i, err := strconv.Atoi(s)
+        if err != nil </span><span class="cov8" title="1">{
+                errorText := fmt.Sprintf("Incorrect value, %s in %s: should be a number, assuming %d", s, context, def)
+                p.Logger.Error(errorText)
+                i = def
+        }</span>
+        <span class="cov8" title="1">return i</span>
+}
+
+func (p *ServiceNowPlugin) getK8sConfig() string <span class="cov8" title="1">{
+        var err error
+        errorText := ""
+
+        if !unittest </span><span class="cov8" title="1">{
+                k8sconfig, err = rest.InClusterConfig()
+                if err != nil </span><span class="cov8" title="1">{
+                        errorText = "Error in getK8sConfig, rest.InClusterConfig: " + err.Error()
+                }</span> else<span class="cov0" title="0"> {
+
+                        k8sclientset, err = kubernetes.NewForConfig(k8sconfig)
+                        if err != nil </span><span class="cov0" title="0">{
+                                errorText = "Error in getK8sConfig, kubernetes.NewForConfig: " + err.Error()
+                        }</span>
+                }
+        }
+
+        <span class="cov8" title="1">return errorText</span>
+}
+
+func (p *ServiceNowPlugin) getCredentialsFromSecret(namespace string, secretName string, usernameKey string, passwordKey string) (string, string, string) <span class="cov8" title="1">{
+        p.Logger.Debug(fmt.Sprintf("Get credentials from secret [%s]%s...", namespace, secretName))
+        errorText := ""
+
+        secret, err := k8sclientset.CoreV1().Secrets(namespace).Get(context.TODO(), secretName, metav1.GetOptions{})
+        if err != nil </span><span class="cov8" title="1">{
+                errorText = fmt.Sprintf("Error getting secret %s, does secret exist in namespace %s? Error: %s", secretName, namespace, err.Error())
+                p.Logger.Error(errorText)
+        }</span>
+
+        <span class="cov8" title="1">return string(secret.Data[usernameKey]), string(secret.Data[passwordKey]), errorText</span>
+}
+
+func (p *ServiceNowPlugin) getExclusionsFromConfigMap(namespace string) []string <span class="cov8" title="1">{
+        p.Logger.Debug(fmt.Sprintf("Get exclusions from configmap [%s]%s", namespace, ExclusionsConfigMapName))
+
+        exclusions := []string{}
+
+        configmap, err := k8sclientset.CoreV1().ConfigMaps(namespace).Get(context.TODO(), ExclusionsConfigMapName, metav1.GetOptions{})
+        if err != nil </span><span class="cov8" title="1">{
+                debugText := fmt.Sprintf("Error getting configmap %s, does configmap exist in namespace %s?", ExclusionsConfigMapName, namespace)
+                p.Logger.Debug(debugText)
+                p.Logger.Debug("No exclusions used")
+        }</span> else<span class="cov8" title="1"> {
+                exclusions = strings.Split(configmap.Data["exclusion-roles"], "\n")
+                p.Logger.Debug("Exclusions used: " + configmap.Data["exclusion-roles"])
+        }</span>
+
+        <span class="cov8" title="1">return exclusions</span>
+}
+
+func (p *ServiceNowPlugin) getGlobalVars() string <span class="cov8" title="1">{
+        errorText := p.getK8sConfig()
+
+        serviceNowURLError := ""
+        serviceNowCredentialsError := ""
+
+        serviceNowUrl, serviceNowURLError = p.getEnvVarWithoutDefault("SERVICENOW_URL", "No Service Now URL given (environment variable SERVICENOW_URL is empty)")
+        timezone = p.getEnvVarWithDefault("TIMEZONE", "UTC")
+        ciLabel = p.getEnvVarWithDefault("CI_LABEL", "ci-name")
+        ephemeralAccessPluginNamespace = p.getEnvVarWithDefault("EPHEMERAL_ACCESS_EXTENSION_NAMESPACE", "argocd-ephemeral-access")
+        exclusionRoles = p.getExclusionsFromConfigMap(ephemeralAccessPluginNamespace)
+        timeWindowChangesDays = p.convertToInt("environment variable TIME_WINDOW_CHANGES_DAYS", p.getEnvVarWithDefault("TIME_WINDOW_CHANGES_DAYS", "7"), 7)
+
+        serviceNowUsername, serviceNowPassword, serviceNowCredentialsError = p.getServiceNowCredentials()
+
+        return errorText + serviceNowURLError + serviceNowCredentialsError
+}</span>
+
+func (p *ServiceNowPlugin) showRequest(ar *api.AccessRequest, app *argocd.Application) <span class="cov8" title="1">{
+        username := ar.Spec.Subject.Username
+        role := ar.Spec.Role.TemplateRef.Name
+        namespace := ar.Spec.Application.Namespace
+        applicationName := ar.Spec.Application.Name
+        duration := ar.Spec.Duration.Duration.String()
+
+        infoText := fmt.Sprintf("Call to GrantAccess: username: %s, role: %s, application: [%s]%s, duration: %s", username, role, namespace, applicationName, duration)
+        p.Logger.Info(infoText)
+
+        jsonAr, _ := json.Marshal(ar)
+        jsonApp, _ := json.Marshal(app)
+        p.Logger.Debug("jsonAr: " + string(jsonAr))
+        p.Logger.Debug("jsonApp: " + string(jsonApp))
+}</span>
+
+func (p *ServiceNowPlugin) createRevokeJob(namespace string, accessrequestName string, jobStartTime time.Time) <span class="cov8" title="1">{
+        p.Logger.Debug(fmt.Sprintf("createRevokeJob: %s, %s", namespace, accessrequestName))
+        jobName := strings.ReplaceAll("stop-"+accessrequestName, ".", "-")
+        cmd := fmt.Sprintf("kubectl delete accessrequest -n argocd %s &amp;&amp; kubectl delete cronjob -n argocd %s", accessrequestName, jobName)
+        cronjobs := k8sclientset.BatchV1().CronJobs(namespace)
+
+        var backOffLimit int32 = 0
+
+        cronJobSpec := &amp;batchv1.CronJob{
+                ObjectMeta: metav1.ObjectMeta{
+                        Name:      jobName,
+                        Namespace: namespace,
+                },
+                Spec: batchv1.CronJobSpec{
+                        Schedule: fmt.Sprintf("%d %d %d %d *", jobStartTime.Minute(), jobStartTime.Hour(), jobStartTime.Day(), jobStartTime.Month()),
+                        JobTemplate: batchv1.JobTemplateSpec{
+                                Spec: batchv1.JobSpec{
+                                        Template: v1.PodTemplateSpec{
+                                                Spec: v1.PodSpec{
+                                                        ServiceAccountName: "remove-accessrequest-job-sa",
+                                                        Containers: []v1.Container{
+                                                                {
+                                                                        Name:    jobName,
+                                                                        Image:   "bitnami/kubectl:latest",
+                                                                        Command: []string{"sh", "-c", cmd},
+                                                                },
+                                                        },
+                                                        RestartPolicy: v1.RestartPolicyNever,
+                                                },
+                                        },
+                                        BackoffLimit: &amp;backOffLimit,
+                                },
+                        },
+                },
+        }
+
+        _, err := cronjobs.Create(context.TODO(), cronJobSpec, metav1.CreateOptions{})
+        if err != nil </span><span class="cov8" title="1">{
+                p.Logger.Error(fmt.Sprintf("Failed to create K8s job %s in namespace %s: %s.", jobName, namespace, err.Error()))
+        }</span> else<span class="cov8" title="1"> {
+                p.Logger.Info(fmt.Sprintf("Created K8s job %s successfully in namespace %s", jobName, namespace))
+        }</span>
+}
+
+// Set duration to the time left for this (valid) change, unless original request was
+// shorter - then we are forced to use the duration of the original request.
+// In an ideal world, the enddate should always be the enddate of the change and the duration always the amount of time
+// that remains until that moment.
+
+func (p *ServiceNowPlugin) determineDurationAndRealEndTime(arDuration time.Duration, changeRemainingTime time.Duration, changeEndDate time.Time) (time.Duration, time.Time) <span class="cov8" title="1">{
+        var duration time.Duration
+        var realEndTime time.Time
+
+        if arDuration &gt; changeRemainingTime </span><span class="cov8" title="1">{
+                duration = changeRemainingTime
+                realEndTime = changeEndDate
+        }</span> else<span class="cov8" title="1"> {
+                duration = arDuration
+                realEndTime = time.Now().Add(arDuration)
+        }</span>
+
+        <span class="cov8" title="1">return duration, realEndTime</span>
+}
+
+func (p *ServiceNowPlugin) determineGrantedTextsChange(requesterName string, requestedRole string, validChange Change, remainingTime time.Duration, realEndDate time.Time) (string, string) <span class="cov8" title="1">{
+
+        grantedAccessText := fmt.Sprintf("Granted access for %s: %s change %s (%s), role %s, from %s to %s",
+                requesterName,
+                validChange.Type,
+                validChange.Number,
+                validChange.ShortDescription,
+                requestedRole,
+                time.Now().Truncate(time.Minute),
+                realEndDate.Truncate(time.Second).String())
+
+        grantedAccessUIText := fmt.Sprintf("Granted access: change __%s__ (%s), until __%s (%s)__",
+                validChange.Number,
+                validChange.ShortDescription,
+                p.getLocalTime(realEndDate),
+                remainingTime.Truncate(time.Second).String())
+
+        grantedAccessServiceNowText := fmt.Sprintf("ServiceNow plugin granted access to %s, for role %s, until %s (%s)",
+                requesterName,
+                requestedRole,
+                p.getLocalTime(realEndDate),
+                remainingTime.Truncate(time.Second).String())
+
+        p.Logger.Info(grantedAccessText)
+        p.Logger.Debug(grantedAccessUIText)
+
+        return grantedAccessUIText, grantedAccessServiceNowText
+}</span>
+
+func (p *ServiceNowPlugin) determineGrantedTextsExclusions(requesterName string, requestedRole string, remainingTime time.Duration, realEndDate time.Time) string <span class="cov8" title="1">{
+
+        grantedAccessText := fmt.Sprintf("Granted access for %s: role %s, from %s to %s (no change, %s is an exclusion role)",
+                requesterName,
+                requestedRole,
+                time.Now().Truncate(time.Minute),
+                realEndDate.Truncate(time.Minute),
+                requestedRole)
+
+        grantedAccessUIText := fmt.Sprintf("Granted access: %s is an exclusion role, until __%s (%s)__",
+                requestedRole,
+                p.getLocalTime(realEndDate),
+                remainingTime.Truncate(time.Second).String())
+
+        p.Logger.Warn(grantedAccessText)
+        p.Logger.Debug(grantedAccessUIText)
+
+        return grantedAccessUIText
+}</span>
+
+func (p *ServiceNowPlugin) denyRequest(reason string) (*plugin.GrantResponse, error) <span class="cov8" title="1">{
+        return &amp;plugin.GrantResponse{
+                Status:  plugin.GrantStatusDenied,
+                Message: reason,
+        }, nil
+}</span>
+
+func (p *ServiceNowPlugin) grantRequest(reason string) (*plugin.GrantResponse, error) <span class="cov8" title="1">{
+        return &amp;plugin.GrantResponse{
+                Status:  plugin.GrantStatusGranted,
+                Message: reason,
+        }, nil
+}</span>
+
+func (p *ServiceNowPlugin) getServiceNowCredentials() (string, string, string) <span class="cov8" title="1">{
+        secretName := p.getEnvVarWithDefault("SERVICENOW_SECRET_NAME", "servicenow-secret")
+
+        return p.getCredentialsFromSecret(ephemeralAccessPluginNamespace, secretName, "username", "password")
+}</span>
+
+func (p *ServiceNowPlugin) checkAPIResult(resp *http.Response, body []byte) ([]byte, string) <span class="cov8" title="1">{
+
+        errorText := ""
+        if (resp.StatusCode &gt;= 500 &amp;&amp; resp.StatusCode &lt;= 599) || strings.Contains(string(body), "&lt;html&gt;") </span><span class="cov8" title="1">{
+                errorText = "ServiceNow API server is down"
+        }</span>
+
+        <span class="cov8" title="1">if resp.StatusCode &gt;= 400 &amp;&amp; resp.StatusCode &lt;= 499 </span><span class="cov8" title="1">{
+                errorText = "ServiceNow API changed"
+        }</span>
+
+        <span class="cov8" title="1">return body, errorText</span>
+}
+
+func (p *ServiceNowPlugin) getFromServiceNowAPI(requestURI string) ([]byte, string) <span class="cov8" title="1">{
+
+        apiCall := fmt.Sprintf("%s%s", serviceNowUrl, requestURI)
+        p.Logger.Debug("apiCall: " + apiCall)
+
+        req, err := http.NewRequest("GET", apiCall, nil)
+        if err != nil </span><span class="cov0" title="0">{
+                errorText := "Error in NewRequest: " + err.Error()
+                p.Logger.Error(errorText)
+                return []byte{}, errorText
+        }</span>
+
+        <span class="cov8" title="1">req.Header.Add("Accept", "application/json")
+        req.SetBasicAuth(serviceNowUsername, serviceNowPassword)
+
+        client := &amp;http.Client{}
+        resp, err := client.Do(req)
+        if err != nil </span><span class="cov8" title="1">{
+                errorText := "Error in client.Do: " + err.Error()
+                p.Logger.Error(errorText)
+                return []byte{}, errorText
+        }</span>
+
+        <span class="cov8" title="1">defer func() </span><span class="cov8" title="1">{
+                _ = resp.Body.Close()
+        }</span>()
+
+        <span class="cov8" title="1">body, err := io.ReadAll(resp.Body)
+        if err != nil </span><span class="cov0" title="0">{
+                errorText := "Error in io.ReadAll: " + err.Error()
+                p.Logger.Error(errorText)
+                return []byte{}, errorText
+        }</span>
+
+        <span class="cov8" title="1">p.Logger.Debug(string(body))
+        return p.checkAPIResult(resp, body)</span>
+}
+
+func (p *ServiceNowPlugin) patchServiceNowAPI(requestURI string, data string) ([]byte, string) <span class="cov8" title="1">{
+
+        apiCall := fmt.Sprintf("%s%s", serviceNowUrl, requestURI)
+        p.Logger.Debug("apiCall: " + apiCall)
+        p.Logger.Debug("Data: " + string(data))
+
+        req, err := http.NewRequest("PATCH", apiCall, strings.NewReader(data))
+        if err != nil </span><span class="cov0" title="0">{
+                errorText := "Error in NewRequest: " + err.Error()
+                p.Logger.Error(errorText)
+                return nil, errorText
+        }</span>
+
+        <span class="cov8" title="1">req.Header.Add("Accept", "application/json")
+        req.SetBasicAuth(serviceNowUsername, serviceNowPassword)
+
+        client := &amp;http.Client{}
+        resp, err := client.Do(req)
+        if err != nil </span><span class="cov8" title="1">{
+                errorText := "Error in client.Do: " + err.Error()
+                p.Logger.Error(errorText)
+                return nil, errorText
+        }</span>
+
+        <span class="cov8" title="1">defer func() </span><span class="cov8" title="1">{
+                _ = resp.Body.Close()
+        }</span>()
+
+        <span class="cov8" title="1">body, err := io.ReadAll(resp.Body)
+        if err != nil </span><span class="cov0" title="0">{
+                errorText := "Error in io.ReadAll: " + err.Error()
+                p.Logger.Error(errorText)
+                return nil, errorText
+        }</span>
+
+        <span class="cov8" title="1">p.Logger.Debug("Body: " + string(body))
+        return p.checkAPIResult(resp, body)</span>
+}
+
+func (p *ServiceNowPlugin) getCIName(app *argocd.Application) string <span class="cov8" title="1">{
+        p.Logger.Debug("Search for " + ciLabel + " in the CMDB...")
+        ciName := string(app.Labels[ciLabel])
+        p.Logger.Debug(fmt.Sprintf("ciLabel %s found: %s", ciLabel, ciName))
+
+        return ciName
+}</span>
+
+func (p *ServiceNowPlugin) getCI(ciName string) (*CmdbServiceNow, string) <span class="cov8" title="1">{
+
+        requestURI := fmt.Sprintf("/api/now/table/cmdb_ci?name=%s&amp;sysparm_fields=install_status,name,sys_id", ciName)
+        response, errorText := p.getFromServiceNowAPI(requestURI)
+        if errorText != "" </span><span class="cov8" title="1">{
+                return nil, errorText
+        }</span>
+
+        <span class="cov8" title="1">var cmdbResults CmdbResultsServiceNowType
+        err := json.Unmarshal(response, &amp;cmdbResults)
+        if err != nil </span><span class="cov8" title="1">{
+                errorText := fmt.Sprintf("Error in json.Unmarshal: %s (%s)", err.Error(), response)
+                p.Logger.Error(errorText)
+                return nil, errorText
+        }</span>
+
+        <span class="cov8" title="1">if len(cmdbResults.Result) == 0 </span><span class="cov8" title="1">{
+                errorText := fmt.Sprintf("No CI with name %s found", ciName)
+                p.Logger.Error(errorText)
+                return nil, errorText
+        }</span>
+
+        <span class="cov8" title="1">debugText := fmt.Sprintf("InstallStatus: %s, CI name: %s, SysId: %s",
+                cmdbResults.Result[0].InstallStatus,
+                cmdbResults.Result[0].Name,
+                cmdbResults.Result[0].SysId)
+        p.Logger.Debug(debugText)
+
+        return cmdbResults.Result[0], ""</span>
+}
+
+func (p *ServiceNowPlugin) getChangeRequestURI(ciSysId string, sysparmOffset int) string <span class="cov8" title="1">{
+        // See also: https://github.com/argoproj-labs/argocd-ephemeral-access/issues/109
+        // Hopefully the Ephemeral Access Extension will be extended with a reference number
+        // that can be used to ask directly for the change number.
+        //
+        // In that case the original request will be extended with the change number and the
+        // request will be better readable as well (the dates can only be used with &gt; and &lt;
+        // in the sysparam_query, that also needs to have the cmdb_ci sys_id instead of the
+        // name and -1 instead of the display name of the state)
+        //
+        // Original requestURI without test for change number:
+        // requestURI := fmt.Sprintf("/api/now/table/change_request?cmdb_ci=%s&amp;state=Implement&amp;phase=Requested&amp;approval=Approved&amp;active=true&amp;sysparm_fields=type,number,short_description,start_date,end_date,sys_id&amp;sysparm_limit=%d&amp;sysparm_offset=%d", ciName, SysparmLimit, SysparmOffset)
+        //
+        // The reason for the window is to limit the number of changes that have to be
+        // processed by the API in large environments.
+        window, _ := time.ParseDuration(fmt.Sprintf("%d", timeWindowChangesDays*24) + "h")
+
+        fromDate := time.Now().Add(-window)
+        endDate := time.Now().Add(window)
+
+        fromDateString := fmt.Sprintf(`%04d-%02d-%02d 00:00:00`,
+                fromDate.Year(),
+                fromDate.Month(),
+                fromDate.Day())
+        endDateString := fmt.Sprintf(`%04d-%02d-%02d 23:59:59`,
+                endDate.Year(),
+                endDate.Month(),
+                endDate.Day())
+
+        selection := fmt.Sprintf("cmdb_ci=%s&amp;state=-1&amp;phase=requested&amp;approval=approved&amp;active=true&amp;GOTOstart_date&gt;%s&amp;GOTOend_date&lt;%s",
+                ciSysId,
+                fromDateString,
+                endDateString)
+
+        // selection should be encoded for url (the rest doesn't matter)
+        selection = strings.ReplaceAll(selection, " ", "%20")
+        selection = strings.ReplaceAll(selection, "-", "%2d")
+        selection = strings.ReplaceAll(selection, ":", "%3a")
+        selection = strings.ReplaceAll(selection, "&lt;", "%3c")
+        selection = strings.ReplaceAll(selection, "=", "%3d")
+        selection = strings.ReplaceAll(selection, "&gt;", "%3e")
+
+        // sysparam_query uses ^ to combine fields instead of &amp;
+        selection = strings.ReplaceAll(selection, "&amp;", "%5e")
+
+        otherFields := fmt.Sprintf("sysparm_fields=type,number,short_description,start_date,end_date,sys_id&amp;sysparm_limit=%d&amp;sysparm_offset=%d",
+                SysparmLimit,
+                sysparmOffset)
+
+        requestURI := "/api/now/table/change_request?sysparm_query=" + selection + "&amp;" + otherFields
+
+        return requestURI
+}</span>
+
+func (p *ServiceNowPlugin) getChanges(ciSysId string, sysparmOffset int) ([]*ChangeServiceNow, int, string) <span class="cov8" title="1">{
+
+        requestURI := p.getChangeRequestURI(ciSysId, sysparmOffset)
+        response, errorText := p.getFromServiceNowAPI(requestURI)
+        if errorText != "" </span><span class="cov8" title="1">{
+                p.Logger.Error(errorText)
+                return nil, sysparmOffset, errorText
+        }</span>
+
+        <span class="cov8" title="1">var changeResults ChangeResultsServicenow
+        err := json.Unmarshal(response, &amp;changeResults)
+        if err != nil </span><span class="cov8" title="1">{
+                errorText := fmt.Sprintf("Error in json.Unmarshal: %s (%s)", err.Error(), response)
+                p.Logger.Error(errorText)
+                return nil, sysparmOffset, errorText
+        }</span>
+
+        <span class="cov8" title="1">if len(changeResults.Result) == 0 </span><span class="cov8" title="1">{
+                errorText = "No changes found"
+                p.Logger.Info(errorText)
+        }</span>
+
+        <span class="cov8" title="1">return changeResults.Result, sysparmOffset + len(changeResults.Result), errorText</span>
+}
+
+func (p *ServiceNowPlugin) parseChange(changeServiceNow ChangeServiceNow) (Change, string) <span class="cov8" title="1">{
+        var change Change
+
+        p.Logger.Debug(fmt.Sprintf("Change: Type: %s, Number: %s, Short description: %s, Start Date: %s, End Date: %s, SysId: %s",
+                changeServiceNow.Type,
+                changeServiceNow.Number,
+                changeServiceNow.ShortDescription,
+                changeServiceNow.StartDate,
+                changeServiceNow.EndDate,
+                changeServiceNow.SysId))
+
+        errorTextStartDate := ""
+        errorTextEndDate := ""
+
+        change.Type = changeServiceNow.Type
+        change.Number = changeServiceNow.Number
+        change.ShortDescription = changeServiceNow.ShortDescription
+        change.StartDate, errorTextStartDate = p.convertTime(changeServiceNow.StartDate)
+        change.EndDate, errorTextEndDate = p.convertTime(changeServiceNow.EndDate)
+        change.SysId = changeServiceNow.SysId
+
+        return change, errorTextStartDate + errorTextEndDate
+}</span>
+
+func (p *ServiceNowPlugin) checkCI(CI CmdbServiceNow) string <span class="cov8" title="1">{
+        errorText := ""
+        installStatus := CI.InstallStatus
+        ciName := CI.Name
+
+        validInstallStatus := []string{
+                "1", // Installed
+                "3", // In maintenance
+                "4", // Pending install
+                "5", // Pending repair
+        }
+
+        if !slices.Contains(validInstallStatus, installStatus) </span><span class="cov8" title="1">{
+                errorText = fmt.Sprintf("Invalid install status (%s) for CI %s", installStatus, ciName)
+        }</span>
+
+        <span class="cov8" title="1">return errorText</span>
+}
+
+func (p *ServiceNowPlugin) checkChange(change Change) (string, time.Duration) <span class="cov8" title="1">{
+        errorText := ""
+        var remainingTime time.Duration
+        remainingTime = 0
+
+        currentTime := time.Now()
+
+        if change.EndDate.Before(currentTime) ||
+                change.StartDate.After(currentTime) </span><span class="cov8" title="1">{
+                errorText = fmt.Sprintf("Change %s (%s) is not in the valid time range. start date: %s and end date: %s (current date: %s)",
+                        change.Number,
+                        change.ShortDescription,
+                        p.getLocalTime(change.StartDate),
+                        p.getLocalTime(change.EndDate),
+                        p.getLocalTime(currentTime))
+                p.Logger.Debug(errorText)
+        }</span> else<span class="cov8" title="1"> {
+                remainingTime = time.Until(change.EndDate)
+        }</span>
+
+        <span class="cov8" title="1">return errorText, remainingTime</span>
+}
+
+func (p *ServiceNowPlugin) processCI(ciName string) (string, string) <span class="cov8" title="1">{
+        CI, errorText := p.getCI(ciName)
+        if errorText != "" </span><span class="cov8" title="1">{
+                p.Logger.Error(errorText)
+                return errorText, ""
+        }</span>
+
+        <span class="cov8" title="1">errorText = p.checkCI(*CI)
+
+        return errorText, CI.SysId</span>
+}
+
+func (p *ServiceNowPlugin) processChanges(ciName string, ciSysId string) (string, time.Duration, *Change) <span class="cov8" title="1">{
+        var SysparmOffset = 0
+
+        serviceNowChanges, SysparmOffset, errorText := p.getChanges(ciSysId, SysparmOffset)
+        if errorText != "" </span><span class="cov8" title="1">{
+                var noDuration = 0 * time.Minute
+                return errorText, noDuration, nil
+        }</span>
+
+        <span class="cov8" title="1">var validChange *Change
+        var changeRemainingTime time.Duration
+        var remainingTime time.Duration
+
+        for </span><span class="cov8" title="1">{
+                for _, serviceNowChange := range serviceNowChanges </span><span class="cov8" title="1">{
+                        change, errorText := p.parseChange(*serviceNowChange)
+                        if errorText == "" </span><span class="cov8" title="1">{
+                                errorText, remainingTime = p.checkChange(change)
+                                if errorText == "" </span><span class="cov8" title="1">{
+                                        validChange = &amp;change
+                                        changeRemainingTime = remainingTime
+                                        break</span>
+                                }
+                        }
+                }
+
+                <span class="cov8" title="1">if validChange != nil </span><span class="cov8" title="1">{
+                        break</span>
+                } else<span class="cov8" title="1"> if len(serviceNowChanges) &lt; SysparmLimit </span><span class="cov8" title="1">{
+                        errorText = "No valid change found"
+                        break</span>
+                } else<span class="cov8" title="1"> {
+                        serviceNowChanges, SysparmOffset, errorText = p.getChanges(ciSysId, SysparmOffset)
+                        if errorText != "" </span><span class="cov8" title="1">{
+                                break</span>
+                        }
+                }
+        }
+
+        <span class="cov8" title="1">return errorText, changeRemainingTime, validChange</span>
+}
+
+func (p *ServiceNowPlugin) postNote(sysId string, noteText string) <span class="cov8" title="1">{
+        requestURI := fmt.Sprintf("/api/now/table/change_request/%s", sysId)
+
+        p.patchServiceNowAPI(requestURI, noteText)
+}</span>
+
+// Public methods
+
+func (p *ServiceNowPlugin) Init() error <span class="cov8" title="1">{
+        p.Logger.Debug("This is a call to the Init method")
+        // p.getGlobalVars cannot be put in the Init method: the variables will be lost between different calls
+
+        return nil
+}</span>
+
+func (p *ServiceNowPlugin) GrantAccess(ar *api.AccessRequest, app *argocd.Application) (*plugin.GrantResponse, error) <span class="cov8" title="1">{
+        p.Logger.Debug("This is a call to the GrantAccess method")
+        p.showRequest(ar, app)
+
+        requesterName := ar.Spec.Subject.Username
+        requestedRole := ar.Spec.Role.TemplateRef.Name
+        namespace := ar.Spec.Application.Namespace
+        arName := ar.Name
+        arDuration := ar.Spec.Duration.Duration
+        applicationName := ar.Spec.Application.Name
+
+        errorText := p.getGlobalVars()
+        if errorText != "" </span><span class="cov8" title="1">{
+                p.Logger.Error(errorText)
+                return p.denyRequest(errorText)
+        }</span>
+
+        <span class="cov8" title="1">if slices.Contains(exclusionRoles, requestedRole) </span><span class="cov8" title="1">{
+                endTime := time.Now().Add(arDuration)
+                grantedUIText := p.determineGrantedTextsExclusions(requesterName, requestedRole, arDuration, endTime)
+
+                return p.grantRequest(grantedUIText)
+        }</span>
+
+        <span class="cov8" title="1">ciName := p.getCIName(app)
+        if ciName == "\"\"" </span><span class="cov8" title="1">{
+                errorText := fmt.Sprintf("No CI name found: expected label with name %s in application %s", ciLabel, applicationName)
+                p.Logger.Error(errorText)
+                return p.denyRequest(errorText)
+        }</span>
+
+        <span class="cov8" title="1">errorString, ciSysId := p.processCI(ciName)
+        if errorString != "" </span><span class="cov8" title="1">{
+                p.Logger.Error("Access Denied for " + requesterName + " : " + errorString)
+                return p.denyRequest(errorString)
+        }</span>
+
+        <span class="cov8" title="1">errorString, changeRemainingTime, validChange := p.processChanges(ciName, ciSysId)
+
+        if errorString == "" </span><span class="cov8" title="1">{
+                duration, endDateTime := p.determineDurationAndRealEndTime(arDuration, changeRemainingTime, validChange.EndDate)
+                ar.Spec.Duration.Duration = duration
+
+                // AbortJob is only needed when the end date of the change is earlier than the default for the access request time in
+                // the future, otherwise the ArgoCD Ephemeral Access Extension will revoke the permissions
+                if arDuration &gt; changeRemainingTime </span><span class="cov8" title="1">{
+                        p.createRevokeJob(namespace, arName, validChange.EndDate)
+                }</span>
+
+                <span class="cov8" title="1">jsonAr, _ := json.Marshal(ar)
+                p.Logger.Debug(string(jsonAr))
+
+                grantedUIText, grantedAccessServiceNowText := p.determineGrantedTextsChange(requesterName, requestedRole, *validChange, duration, endDateTime)
+
+                note := fmt.Sprintf("{\"work_notes\":\"%s\"}", grantedAccessServiceNowText)
+                p.postNote(validChange.SysId, note)
+                return p.grantRequest(grantedUIText)</span>
+        } else<span class="cov8" title="1"> {
+                p.Logger.Warn(fmt.Sprintf("Access Denied for %s, role %s: %s", requesterName, requestedRole, errorString))
+                return p.denyRequest(errorString)
+        }</span>
+}
+
+func (p *ServiceNowPlugin) RevokeAccess(ar *api.AccessRequest, app *argocd.Application) (*plugin.RevokeResponse, error) <span class="cov8" title="1">{
+        return nil, nil
+}</span>
+
+func main() <span class="cov0" title="0">{
+        logger, err := log.NewPluginLogger()
+        if err != nil </span><span class="cov0" title="0">{
+                panic(fmt.Sprintf("Error creating plugin logger: %s", err))</span>
+        }
+
+        <span class="cov0" title="0">p := &amp;ServiceNowPlugin{
+                Logger: logger,
+        }
+
+        srvConfig := plugin.NewServerConfig(p, logger)
+
+        goPlugin.Serve(srvConfig)</span>
+}
+</pre>
+		
+		</div>
+	</body>
+	<script>
+	(function() {
+		var files = document.getElementById('files');
+		var visible;
+		files.addEventListener('change', onChange, false);
+		function select(part) {
+			if (visible)
+				visible.style.display = 'none';
+			visible = document.getElementById(part);
+			if (!visible)
+				return;
+			files.value = part;
+			visible.style.display = 'block';
+			location.hash = part;
+		}
+		function onChange() {
+			select(files.value);
+			window.scrollTo(0, 0);
+		}
+		if (location.hash != "") {
+			select(location.hash.substr(1));
+		}
+		if (!visible) {
+			select("file0");
+		}
+	})();
+	</script>
+</html>
